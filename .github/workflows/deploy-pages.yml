@@ -36,7 +36,7 @@ jobs:
 
       - name: Refresh live market, SFC, HKEXnews & IBKR borrow pool data
         run: |
-          python3 daily_monitor.py
+          timeout 60 python3 daily_monitor.py || echo "部分數據源逾時，保留核實基線並繼續匯出"
           python3 export_static_bundle.py
 
       - name: Set up Node.js 22
