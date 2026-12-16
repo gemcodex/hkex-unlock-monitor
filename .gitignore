@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# SQLite runtime database files (auto-seeded on startup)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+
+# Frontend dependencies & build outputs
+frontend/node_modules/
+frontend/dist/
+
+# OS & editor files
+.DS_Store
+*.log
