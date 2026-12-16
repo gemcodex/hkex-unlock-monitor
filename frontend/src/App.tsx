@@ -9,10 +9,16 @@ import {
 import { BorrowPoolMatrix } from "./components/BorrowPoolMatrix";
 import { StockCard } from "./components/StockCard";
 import { StockDrawer } from "./components/StockDrawer";
+import {
+  clearSavedStaticState,
+  loadSavedStaticState,
+  recomputeDashboardClient,
+} from "./staticEngine";
 import type { DashboardResponse, PreIpoRound, StockItem } from "./types";
 
 export default function App() {
   const [data, setData] = useState<DashboardResponse | null>(null);
+  const [staticMode, setStaticMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -21,21 +27,48 @@ export default function App() {
   const [usdInput, setUsdInput] = useState("7.78");
   const [rmbInput, setRmbInput] = useState("1.09");
 
+  const loadStaticSnapshot = useCallback(async (forceFresh = false) => {
+    const cached = forceFresh ? null : loadSavedStaticState();
+    const res = await fetch(`./data/dashboard.json?t=${Date.now()}`);
+    if (!res.ok) throw new Error("無法載入監控數據");
+    const freshJson: DashboardResponse = await res.json();
+    const chosen =
+      cached &&
+      cached.settings.last_refresh_at === freshJson.settings.last_refresh_at
+        ? cached
+        : freshJson;
+    const computed = recomputeDashboardClient(chosen);
+    setStaticMode(true);
+    setData(computed);
+    setUsdInput(String(computed.settings.fx_usd_hkd));
+    setRmbInput(String(computed.settings.fx_rmb_hkd));
+    setErrorMsg(null);
+  }, []);
+
   const fetchDashboard = useCallback(async () => {
     try {
       const res = await fetch("/api/dashboard");
-      if (!res.ok) throw new Error("無法載入監控數據");
-      const json: DashboardResponse = await res.json();
-      setData(json);
-      setUsdInput(String(json.settings.fx_usd_hkd));
-      setRmbInput(String(json.settings.fx_rmb_hkd));
-      setErrorMsg(null);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "載入失敗");
+      const contentType = res.headers.get("content-type") || "";
+      if (res.ok && contentType.includes("application/json")) {
+        const json: DashboardResponse = await res.json();
+        setStaticMode(false);
+        setData(json);
+        setUsdInput(String(json.settings.fx_usd_hkd));
+        setRmbInput(String(json.settings.fx_rmb_hkd));
+        setErrorMsg(null);
+      } else {
+        await loadStaticSnapshot(false);
+      }
+    } catch {
+      try {
+        await loadStaticSnapshot(false);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "載入失敗");
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadStaticSnapshot]);
 
   useEffect(() => {
     fetchDashboard();
@@ -44,11 +77,16 @@ export default function App() {
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      const res = await fetch("/api/refresh", { method: "POST" });
-      if (!res.ok) throw new Error("數據刷新失敗");
-      const json: DashboardResponse = await res.json();
-      setData(json);
-      setErrorMsg(null);
+      if (staticMode) {
+        clearSavedStaticState();
+        await loadStaticSnapshot(true);
+      } else {
+        const res = await fetch("/api/refresh", { method: "POST" });
+        if (!res.ok) throw new Error("數據刷新失敗");
+        const json: DashboardResponse = await res.json();
+        setData(json);
+        setErrorMsg(null);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "刷新失敗");
     } finally {
@@ -61,6 +99,25 @@ export default function App() {
     fx_rmb_hkd?: number;
     simulated_date?: string;
   }) => {
+    if (staticMode && data) {
+      const next: DashboardResponse = {
+        ...data,
+        settings: {
+          ...data.settings,
+          fx_usd_hkd: updates.fx_usd_hkd ?? data.settings.fx_usd_hkd,
+          fx_rmb_hkd: updates.fx_rmb_hkd ?? data.settings.fx_rmb_hkd,
+          simulated_date:
+            updates.simulated_date !== undefined
+              ? updates.simulated_date
+              : data.settings.simulated_date,
+        },
+      };
+      const computed = recomputeDashboardClient(next);
+      setData(computed);
+      setUsdInput(String(computed.settings.fx_usd_hkd));
+      setRmbInput(String(computed.settings.fx_rmb_hkd));
+      return;
+    }
     const res = await fetch("/api/settings", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -78,6 +135,16 @@ export default function App() {
     stockCode: string,
     payload: Record<string, number>
   ) => {
+    if (staticMode && data) {
+      const next: DashboardResponse = {
+        ...data,
+        stocks: data.stocks.map((s) =>
+          s.stock_code === stockCode ? { ...s, ...payload } : s
+        ),
+      };
+      setData(recomputeDashboardClient(next));
+      return;
+    }
     const res = await fetch(
       `/api/stocks/${encodeURIComponent(stockCode)}/inputs`,
       {
@@ -96,6 +163,16 @@ export default function App() {
     stockCode: string,
     rounds: PreIpoRound[]
   ) => {
+    if (staticMode && data) {
+      const next: DashboardResponse = {
+        ...data,
+        stocks: data.stocks.map((s) =>
+          s.stock_code === stockCode ? { ...s, rounds } : s
+        ),
+      };
+      setData(recomputeDashboardClient(next));
+      return;
+    }
     const res = await fetch(
       `/api/stocks/${encodeURIComponent(stockCode)}/rounds`,
       {
@@ -115,6 +192,44 @@ export default function App() {
     venueKey: string,
     payload: Record<string, unknown>
   ) => {
+    if (staticMode && data) {
+      const next: DashboardResponse = {
+        ...data,
+        stocks: data.stocks.map((s) => {
+          if (s.stock_code !== stockCode) return s;
+          const updatedVenues = s.borrow_venues.map((v) => {
+            if (v.venue_key !== venueKey) return v;
+            return {
+              ...v,
+              availability_status:
+                (payload.availability_status as string) ?? v.availability_status,
+              available_shares:
+                payload.available_shares !== undefined
+                  ? Number(payload.available_shares)
+                  : v.available_shares,
+              indicative_rate_pct:
+                payload.indicative_rate_pct !== undefined
+                  ? Number(payload.indicative_rate_pct)
+                  : v.indicative_rate_pct,
+              notes: (payload.notes as string) ?? v.notes,
+              updated_at: "本機瀏覽器已保存（手動詢價）",
+            };
+          });
+          const syncRate =
+            Boolean(payload.sync_to_calculator) &&
+            payload.indicative_rate_pct !== undefined;
+          return {
+            ...s,
+            borrow_venues: updatedVenues,
+            borrow_rate_pct: syncRate
+              ? Number(payload.indicative_rate_pct)
+              : s.borrow_rate_pct,
+          };
+        }),
+      };
+      setData(recomputeDashboardClient(next));
+      return;
+    }
     const res = await fetch(
       `/api/stocks/${encodeURIComponent(stockCode)}/venues/${encodeURIComponent(
         venueKey
@@ -239,7 +354,16 @@ export default function App() {
                 </button>
 
                 <a
-                  href="/api/export/excel"
+                  href={
+                    staticMode
+                      ? "./data/hkex_6stock_unlock_monitor.xlsx"
+                      : "/api/export/excel"
+                  }
+                  download={
+                    staticMode
+                      ? "hkex_6stock_unlock_monitor.xlsx"
+                      : undefined
+                  }
                   data-testid="export-excel-link"
                   className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
                 >

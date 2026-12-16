@@ -42,7 +42,7 @@ from .triggers import evaluate_stock_triggers, get_hkt_today
 
 HKT = ZoneInfo("Asia/Hong_Kong")
 
-FRONTEND_DIST = Path("/home/antigravity/hkex_unlock_monitor/frontend/dist")
+FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
 
 class SettingsPatch(BaseModel):

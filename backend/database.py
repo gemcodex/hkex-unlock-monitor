@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-DEFAULT_DB_PATH = Path("/home/antigravity/hkex_unlock_monitor/data/monitor.db")
+DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "monitor.db"
 
 
 def get_db_path() -> Path:
